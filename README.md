@@ -17,7 +17,7 @@ browser they were typed in, and show up there under **Your guesses**.
 - `gift.js`, `gift.css`: the game countdown and photo slideshow.
 - `reveal.js`, `reveal.css`: the announcement that plays after the box opens.
 - `images/`: the slideshow photos and their credits.
-- `preview.png`: the picture that shows when the link is shared.
+- `preview.jpg`: the picture that shows when the link is shared.
 
 ## Running it locally
 
