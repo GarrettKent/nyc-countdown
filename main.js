@@ -4,65 +4,38 @@
 
 const recipientName = 'Mom';
 
-// 11:00 AM on Christmas Eve, Central Time (CST is UTC-6 in December).
-const unlockTime = Date.parse('2026-12-24T11:00:00-06:00');
+/* ---------- clock ----------
+   Add ?warp=2027-02-13T20:29:50-05:00 to the address to pretend it is any moment you
+   like, such as just before tipoff. Otherwise the page asks the server what time it
+   really is, and if the device disagrees by more than a minute and a half the server wins. */
 
-// Fetched only once the countdown is over. Nothing in this file, index.html, style.css
-// or guesses.js says what the present is, and none of the files below are requested early.
-const lockedStyles = ['reveal.css', 'gift.css'];
-const lockedScripts = ['reveal.js', 'gift.js'];
-
-/* ---------- preview switches (for whoever is giving the present) ----------
-   ?santa=rehearsal  20 seconds before the unlock, then everything plays out
-   ?santa=minute     75 seconds before the unlock
-   ?santa=open       time is up, present not opened yet
-   ?santa=opened     present already opened
-   ?warp=2026-12-24T10:59:30-06:00   pretend it is any moment you like
-   On the live site every one of these also needs &key=... with the right passphrase.
-   Only a fingerprint of the passphrase is stored here, so reading this file does not
-   reveal it. Previews keep their own saved guesses and never mark the real present opened. */
-
-const previewKeyFingerprint = 'f28d3ad261f5dbcef920419e08864c3fe3802d4b936c656d39a9cedd415890fa';
-const pageParams = new URLSearchParams(window.location.search);
-const previewMode = pageParams.get('santa');
-const warpTime = Date.parse(pageParams.get('warp') || '');
-
-let isPreview = false;
-let clockShift = 0;
-
-async function isPreviewAllowed() {
-    if (!previewMode && Number.isNaN(warpTime)) {
-        return false;
-    }
-    if (['localhost', '127.0.0.1', ''].includes(window.location.hostname)) {
-        return true;
-    }
-    const previewKey = pageParams.get('key');
-    if (!previewKey || !window.crypto || !window.crypto.subtle) {
-        return false;
-    }
-    const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(previewKey));
-    const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-    return fingerprint === previewKeyFingerprint;
-}
-
-function applyPreview() {
-    isPreview = true;
-    storagePrefix = 'giftPreview:';
-    if (!Number.isNaN(warpTime)) {
-        clockShift = warpTime - Date.now();
-    } else if (previewMode === 'rehearsal') {
-        clockShift = unlockTime - 20000 - Date.now();
-    } else if (previewMode === 'minute') {
-        clockShift = unlockTime - 75000 - Date.now();
-    } else {
-        clockShift = unlockTime + 1000 - Date.now();
-    }
-}
+const warpTime = Date.parse(new URLSearchParams(window.location.search).get('warp') || '');
+const clockTolerance = 90000;
+let clockShift = Number.isNaN(warpTime) ? 0 : warpTime - Date.now();
 
 function now() {
     return Date.now() + clockShift;
 }
+
+async function syncClock() {
+    if (!Number.isNaN(warpTime) || !window.location.protocol.startsWith('http')) {
+        return;
+    }
+    try {
+        const sentAt = Date.now();
+        const response = await fetch(`${window.location.pathname}?clock=${sentAt}`, { method: 'HEAD', cache: 'no-store' });
+        const receivedAt = Date.now();
+        const serverTime = Date.parse(response.headers.get('date') || '');
+        const difference = serverTime + 500 - (sentAt + receivedAt) / 2;
+        if (Math.abs(difference) > clockTolerance) {
+            clockShift = difference;
+        }
+    } catch (networkError) {
+        // No answer. The device clock is good enough for a countdown.
+    }
+}
+
+/* ---------- helpers ---------- */
 
 function wait(milliseconds) {
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -80,95 +53,23 @@ const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)
 
 /* ---------- saved state ---------- */
 
-let storagePrefix = 'gift:';
-
+// Written by the Christmas Eve page: her guesses, and whether she turned the sound off.
 function readStore(key, fallbackValue) {
     try {
-        const savedText = window.localStorage.getItem(storagePrefix + key);
+        const savedText = window.localStorage.getItem(`gift:${key}`);
         return savedText === null ? fallbackValue : JSON.parse(savedText);
     } catch (storageError) {
         return fallbackValue;
     }
 }
 
-function writeStore(key, value) {
-    try {
-        window.localStorage.setItem(storagePrefix + key, JSON.stringify(value));
-    } catch (storageError) {
-        // Private browsing can refuse storage. The page still works, it just forgets.
-    }
-}
-
-/* ---------- honest clock ----------
-   The device clock decides nothing on its own. The page asks the server what time it
-   really is, and if the device disagrees by more than a minute and a half the server
-   wins. Setting a phone's date forward does not open the present. */
-
-const clockTolerance = 90000;
-const clockCheckIsFresh = 120000;
-let clockCheckedAt = -Infinity;
-
-// Resolves to 'checked' (server time read), 'unavailable' (no server to ask, such as a
-// file opened from disk) or 'failed' (the request did not get through).
-async function syncClock() {
-    if (isPreview || !window.location.protocol.startsWith('http')) {
-        clockCheckedAt = performance.now();
-        return 'unavailable';
-    }
-    try {
-        const sentAt = Date.now();
-        const response = await fetch(`${window.location.pathname}?clock=${sentAt}`, { method: 'HEAD', cache: 'no-store' });
-        const receivedAt = Date.now();
-        const serverTime = Date.parse(response.headers.get('date') || '');
-        if (Number.isNaN(serverTime)) {
-            clockCheckedAt = performance.now();
-            return 'unavailable';
-        }
-        const deviceTime = (sentAt + receivedAt) / 2;
-        const difference = serverTime + 500 - deviceTime;
-        clockShift = Math.abs(difference) > clockTolerance ? difference : 0;
-        clockCheckedAt = performance.now();
-        return 'checked';
-    } catch (networkError) {
-        return 'failed';
-    }
-}
-
-// Keeps asking until the server answers. Used before anything is unlocked.
-async function syncClockForCertain() {
-    let attempt = 0;
-    while (await syncClock() === 'failed') {
-        attempt += 1;
-        await wait(Math.min(8000, 1500 * attempt));
-    }
-}
-
 /* ---------- elements ---------- */
 
-const bodyElement = document.body;
 const mysteryElement = document.getElementById('mystery');
 const presentElement = document.getElementById('present');
-const presentButton = document.getElementById('presentButton');
-const openButton = document.getElementById('openButton');
-const readyCopy = document.getElementById('readyCopy');
-const stampElement = document.getElementById('stamp');
-const shakeBubble = document.getElementById('shakeBubble');
-const shakeHint = document.getElementById('shakeHint');
-const finaleNumber = document.getElementById('finaleNumber');
 const flashElement = document.getElementById('flash');
 const stageElement = document.getElementById('stage');
 const giftContainer = document.getElementById('gift');
-const soundToggle = document.getElementById('soundToggle');
-
-document.querySelectorAll('.recipient-name').forEach((nameElement) => {
-    nameElement.textContent = recipientName;
-});
-
-
-function setPhase(phaseName) {
-    bodyElement.className = bodyElement.className.replace(/\bphase-\S+/g, '').trim();
-    bodyElement.classList.add(`phase-${phaseName}`);
-}
 
 function restartAnimation(element, className) {
     element.classList.remove(className);
@@ -250,7 +151,7 @@ function createSnow(canvas) {
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) {
             stop();
-        } else if (!bodyElement.classList.contains('phase-gift')) {
+        } else if (!mysteryElement.hidden) {
             start();
         }
     });
@@ -260,7 +161,6 @@ function createSnow(canvas) {
 }
 
 const snow = createSnow(document.getElementById('snow'));
-snow.start();
 
 /* ---------- string lights ---------- */
 
@@ -333,7 +233,6 @@ window.addEventListener('resize', () => {
     clearTimeout(lightsResizeTimer);
     lightsResizeTimer = setTimeout(buildLights, 150);
 });
-buildLights();
 
 /* ---------- confetti ---------- */
 
@@ -460,7 +359,7 @@ const christmasColors = ['#ffc72c', '#ffe08a', '#e8324f', '#b3122f', '#3fd68b', 
 function createSound() {
     let audioContext = null;
     let masterVolume = null;
-    let isEnabled = readStore('sound', true);
+    const isEnabled = readStore('sound', true);
     let isResuming = false;
 
     // Browsers only allow sound after a tap or key press, so this is called from those.
@@ -539,14 +438,6 @@ function createSound() {
     }
 
     const sounds = {
-        tick(isUrgent) {
-            playTone({ frequency: isUrgent ? 1320 : 880, duration: 0.09, type: 'triangle', volume: 0.2 });
-        },
-        rattle() {
-            [0, 0.09, 0.2, 0.28].forEach((delay) => {
-                playNoise({ delay, duration: 0.06, volume: 0.16, filterFrequency: randomBetween(1800, 3600) });
-            });
-        },
         thud() {
             playTone({ frequency: 130, endFrequency: 55, duration: 0.18, volume: 0.4 });
             playNoise({ duration: 0.08, volume: 0.14, filterType: 'lowpass', filterFrequency: 900 });
@@ -580,7 +471,7 @@ function createSound() {
                 playTone({ frequency, delay: noteIndex * 0.07, duration: 0.5, volume: 0.1 });
             });
         },
-        // Building blocks for the files that load after the countdown.
+        // Building blocks for reveal.js.
         tones(toneList) {
             toneList.forEach(playTone);
         }
@@ -595,550 +486,92 @@ function createSound() {
         };
     });
 
-    player.isEnabled = () => isEnabled;
-    player.setEnabled = (shouldEnable) => {
-        isEnabled = shouldEnable;
-        writeStore('sound', isEnabled);
-        if (isEnabled) {
-            unlock();
-        } else if (audioContext) {
-            audioContext.suspend();
-        }
-    };
-
     return player;
 }
 
 const sound = createSound();
 
-function renderSoundToggle() {
-    soundToggle.setAttribute('aria-pressed', String(sound.isEnabled()));
-    soundToggle.querySelector('.sound-icon').textContent = sound.isEnabled() ? '🔔' : '🔕';
-    soundToggle.querySelector('.sound-label').textContent = sound.isEnabled() ? 'Sound on' : 'Sound off';
-}
-
-soundToggle.addEventListener('click', () => {
-    sound.setEnabled(!sound.isEnabled());
-    renderSoundToggle();
-    sound.sparkle();
-});
-renderSoundToggle();
-
-['pointerdown', 'keydown'].forEach((gestureName) => {
-    document.addEventListener(gestureName, () => sound.unlock(), { passive: true });
-});
-
-/* ---------- countdown ---------- */
-
-const dayValue = document.getElementById('dayValue').firstElementChild;
-const hourValue = document.getElementById('hourValue').firstElementChild;
-const minuteValue = document.getElementById('minuteValue').firstElementChild;
-const secondValue = document.getElementById('secondValue').firstElementChild;
-
-const secondLength = 1000;
-const minuteLength = secondLength * 60;
-const hourLength = minuteLength * 60;
-const dayLength = hourLength * 24;
-
-let countdownTimer = null;
-let lastEarlyCheckAt = -Infinity;
-let lastFinaleSecond = null;
-let wasCountingDown = false;
-
-function setValue(valueElement, newText) {
-    if (valueElement.textContent !== newText) {
-        valueElement.textContent = newText;
-        restartAnimation(valueElement, 'tick');
-    }
-}
-
-function updateCountdown() {
-    const timeLeft = unlockTime - now();
-
-    if (timeLeft <= 0) {
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-        confirmUnlock();
-        return;
-    }
-
-    // Check the real time once more just before the end, so zero can unlock without a pause.
-    if (timeLeft <= 40 * secondLength && performance.now() - lastEarlyCheckAt > 20000) {
-        lastEarlyCheckAt = performance.now();
-        syncClock();
-    }
-
-    wasCountingDown = true;
-    setValue(dayValue, String(Math.floor(timeLeft / dayLength)).padStart(2, '0'));
-    setValue(hourValue, String(Math.floor((timeLeft % dayLength) / hourLength)).padStart(2, '0'));
-    setValue(minuteValue, String(Math.floor((timeLeft % hourLength) / minuteLength)).padStart(2, '0'));
-    setValue(secondValue, String(Math.floor((timeLeft % minuteLength) / secondLength)).padStart(2, '0'));
-
-    if (timeLeft <= 10 * secondLength) {
-        setPhase('ten');
-        const finaleSecond = Math.ceil(timeLeft / secondLength);
-        if (finaleSecond !== lastFinaleSecond) {
-            lastFinaleSecond = finaleSecond;
-            finaleNumber.textContent = String(finaleSecond);
-            restartAnimation(finaleNumber, 'is-pop');
-            sound.tick(finaleSecond <= 3);
-        }
-    } else if (timeLeft <= minuteLength) {
-        setPhase('final');
-    } else {
-        setPhase('waiting');
-    }
-}
-
-function startCountdown() {
-    clearInterval(countdownTimer);
-    countdownTimer = setInterval(updateCountdown, 200);
-    updateCountdown();
-}
-
-// Zero on the device clock is not enough. Unless the server's time was checked in the
-// last couple of minutes, ask again (and wait for a real answer) before unlocking.
-async function confirmUnlock() {
-    if (performance.now() - clockCheckedAt > clockCheckIsFresh) {
-        if (!wasCountingDown) {
-            setPhase('loading');
-        }
-        await syncClockForCertain();
-    }
-    if (unlockTime - now() > 0) {
-        startCountdown();
-    } else {
-        unlockPresent();
-    }
-}
-
-/* ---------- the locked files ---------- */
-
-let lockedFilesPromise = null;
-
-function loadStyle(fileName) {
-    return new Promise((resolve, reject) => {
-        const linkElement = document.createElement('link');
-        linkElement.rel = 'stylesheet';
-        linkElement.href = fileName;
-        linkElement.addEventListener('load', resolve);
-        linkElement.addEventListener('error', () => reject(new Error(`Could not load ${fileName}`)));
-        document.head.appendChild(linkElement);
-    });
-}
-
-function loadScript(fileName) {
-    return new Promise((resolve, reject) => {
-        const scriptElement = document.createElement('script');
-        scriptElement.src = fileName;
-        scriptElement.addEventListener('load', resolve);
-        scriptElement.addEventListener('error', () => reject(new Error(`Could not load ${fileName}`)));
-        document.head.appendChild(scriptElement);
-    });
-}
-
-function loadLockedFiles() {
-    if (!lockedFilesPromise) {
-        lockedFilesPromise = Promise.all([...lockedStyles.map(loadStyle), ...lockedScripts.map(loadScript)])
-            .catch((loadError) => {
-                lockedFilesPromise = null;
-                throw loadError;
-            });
-    }
-    return lockedFilesPromise;
-}
-
-/* ---------- time is up ---------- */
+/* ---------- the game countdown (the page itself) ---------- */
 
 let giftHandle = null;
-let isOpening = false;
-const readyNote = document.getElementById('readyNote');
-const readyNoteText = readyNote.textContent;
 
-function showReadyToOpen(noteText) {
-    setPhase('ready');
-    readyCopy.hidden = false;
-    openButton.hidden = false;
-    readyNote.textContent = noteText || readyNoteText;
-    presentButton.setAttribute('aria-label', 'Open your present');
-    shakeBubble.classList.remove('is-shown');
-}
-
-function unlockPresent() {
-    const alreadyOpened = isPreview ? previewMode === 'opened' : readStore('opened', false);
-
-    if (alreadyOpened) {
-        showGift().catch(() => showReadyToOpen('that did not load, try again'));
-        return;
-    }
-
-    showReadyToOpen();
-    loadLockedFiles().catch(() => {});
-
-    if (wasCountingDown) {
-        restartAnimation(flashElement, 'is-on');
-        sound.chime();
-        confetti.burst({ x: 0.5, y: 0.55, count: 120, colors: christmasColors, spread: 360, power: 15 });
-        openButton.focus({ preventScroll: true });
-    }
-}
-
-async function openGift() {
-    if (isOpening) {
-        return;
-    }
-    isOpening = true;
-    sound.unlock();
-    setPhase('opening');
-    sound.jingle();
-
-    try {
-        const filesReady = loadLockedFiles().then(() => {
-            // Start fetching the first photo now so it is there when the curtain lifts.
-            if (window.Gift.preload) {
-                window.Gift.preload();
-            }
-        });
-        await wait(prefersReducedMotion ? 300 : 1500);
-
-        presentElement.classList.add('is-open');
-        restartAnimation(flashElement, 'is-on');
-        sound.boom();
-        confetti.burst({ x: 0.5, y: 0.5, count: 240, colors: christmasColors, spread: 150, power: 22 });
-
-        await Promise.all([filesReady, wait(prefersReducedMotion ? 400 : 1700)]);
-
-        stageElement.hidden = false;
-        void stageElement.offsetWidth;
-        stageElement.classList.add('is-visible');
-
-        await window.Reveal.play({
-            stage: stageElement,
-            recipient: recipientName,
-            confetti,
-            sound,
-            reducedMotion: prefersReducedMotion
-        });
-
-        if (!isPreview) {
-            writeStore('opened', true);
-        }
-        await showGift();
-    } catch (openError) {
-        // Most likely the connection dropped. Put the box back so it can be tried again.
-        presentElement.classList.remove('is-open');
-        stageElement.classList.remove('is-visible');
-        stageElement.hidden = true;
-        showReadyToOpen('that did not load, try again');
-    }
-    isOpening = false;
-}
-
-async function showGift() {
-    await loadLockedFiles();
-    giftContainer.hidden = false;
+function mountGift() {
     giftHandle = window.Gift.mount(giftContainer, {
         now,
         recipient: recipientName,
         guesses: readStore('guesses', []),
         onReplay: replayUnwrapping
     });
-    void giftContainer.offsetWidth;
-    giftContainer.classList.add('is-visible');
-    await wait(1300);
-    setPhase('gift');
-    snow.stop();
-    stageElement.classList.remove('is-visible');
-    stageElement.hidden = true;
-    stageElement.replaceChildren();
-    presentElement.classList.remove('is-open');
 }
 
-function replayUnwrapping() {
-    if (giftHandle) {
-        giftHandle.destroy();
-        giftHandle = null;
+/* ---------- replaying the unwrapping ---------- */
+
+let isReplaying = false;
+
+async function replayUnwrapping() {
+    if (isReplaying) {
+        return;
     }
+    isReplaying = true;
+
+    giftHandle.destroy();
     giftContainer.classList.remove('is-visible');
     giftContainer.hidden = true;
-    giftContainer.replaceChildren();
-    showReadyToOpen();
+
+    // Snow and lights are drawn to fit, so they need the box scene on screen first.
+    mysteryElement.hidden = false;
     snow.resize();
     snow.start();
-    window.scrollTo(0, 0);
-    openGift();
-}
+    buildLights();
 
-openButton.addEventListener('click', openGift);
-
-/* ---------- shaking the box ---------- */
-
-const fallbackGuesser = {
-    respond: () => ({ mood: 'no', text: 'No.' }),
-    shake: () => '*rattle rattle*',
-    placeholders: ['A pony?'],
-    taunts: []
-};
-const guesser = window.GiftGuesser || fallbackGuesser;
-
-let shakeCount = 0;
-let shakeBubbleTimer = null;
-
-presentButton.addEventListener('click', () => {
-    if (bodyElement.classList.contains('phase-ready')) {
-        openGift();
-        return;
-    }
-    if (!bodyElement.classList.contains('phase-waiting') && !bodyElement.classList.contains('phase-final')) {
-        return;
-    }
-    shakeCount += 1;
-    writeStore('shakes', shakeCount);
-    restartAnimation(presentElement, 'is-shaking');
-    sound.rattle();
-    shakeHint.classList.add('is-used');
-    shakeBubble.textContent = guesser.shake(shakeCount);
-    shakeBubble.classList.add('is-shown');
-    clearTimeout(shakeBubbleTimer);
-    shakeBubbleTimer = setTimeout(() => shakeBubble.classList.remove('is-shown'), 3600);
-});
-
-/* ---------- the guess box ---------- */
-
-const guessSection = document.querySelector('.guess');
-const guessForm = document.getElementById('guessForm');
-const guessInput = document.getElementById('guessInput');
-const guessSubmit = document.getElementById('guessSubmit');
-const guessCount = document.getElementById('guessCount');
-const elfFace = document.getElementById('elfFace');
-const bubbleElement = document.getElementById('bubble');
-const bubbleEcho = document.getElementById('bubbleEcho');
-const bubbleText = document.getElementById('bubbleText');
-const bubbleLive = document.getElementById('bubbleLive');
-
-const elfFaces = {
-    idle: '🧝',
-    laugh: '🤣',
-    mock: '😏',
-    no: '🙅',
-    maybe: '🤔',
-    suspicious: '🤨',
-    sweet: '🥹',
-    hint: '🤫'
-};
-const stampWords = ['Nope', 'No.', 'Denied', 'Nice try', 'Wrong'];
-const maximumSavedGuesses = 500;
-
-let guessHistory = [];
-let isAnswering = false;
-let answerNumber = 0;
-let elfResetTimer = null;
-let lastInteractionAt = Date.now();
-
-function renderGuessCount() {
-    guessCount.textContent = guessHistory.length > 0 ? `Guess #${guessHistory.length}` : '';
-}
-
-function setElfFace(mood) {
-    elfFace.textContent = elfFaces[mood] || elfFaces.idle;
-    restartAnimation(elfFace, 'is-swapped');
-    clearTimeout(elfResetTimer);
-    if (mood !== 'idle') {
-        elfResetTimer = setTimeout(() => setElfFace('idle'), 8000);
-    }
-}
-
-function setMood(mood) {
-    guessSection.className = guessSection.className.replace(/\bmood-\S+/g, '').trim();
-    void guessSection.offsetWidth;
-    guessSection.classList.add(`mood-${mood}`);
-    setElfFace(mood);
-}
-
-function floatEmoji(emojiList, emojiCount) {
-    if (prefersReducedMotion) {
-        return;
-    }
-    const elfBox = elfFace.getBoundingClientRect();
-    for (let emojiIndex = 0; emojiIndex < emojiCount; emojiIndex += 1) {
-        const floatingEmoji = document.createElement('span');
-        floatingEmoji.className = 'floaty';
-        floatingEmoji.textContent = pickRandom(emojiList);
-        floatingEmoji.style.left = `${elfBox.left + randomBetween(-6, 20)}px`;
-        floatingEmoji.style.top = `${elfBox.top + randomBetween(-10, 10)}px`;
-        floatingEmoji.style.setProperty('--drift', `${randomBetween(-50, 90)}px`);
-        floatingEmoji.style.setProperty('--spin', `${randomBetween(-40, 40)}deg`);
-        floatingEmoji.style.animationDelay = `${emojiIndex * 0.09}s`;
-        floatingEmoji.addEventListener('animationend', () => floatingEmoji.remove());
-        document.body.appendChild(floatingEmoji);
-    }
-}
-
-function playMoodEffects(mood) {
-    if (mood === 'no') {
-        stampElement.textContent = pickRandom(stampWords);
-        restartAnimation(stampElement, 'is-hit');
-        sound.thud();
-    } else if (mood === 'laugh') {
-        floatEmoji(['😂', '🤣', '😆'], 7);
-    } else if (mood === 'sweet') {
-        floatEmoji(['❤️', '💛', '🎄'], 6);
-    } else if (mood === 'suspicious') {
-        floatEmoji(['👀'], 2);
-    } else if (mood === 'hint') {
-        floatEmoji(['🤫', '✨'], 3);
-    }
-}
-
-async function typeOut(fullText, thisAnswer) {
-    bubbleLive.textContent = fullText;
-    if (prefersReducedMotion) {
-        bubbleText.textContent = fullText;
-        return;
-    }
-    const characters = Array.from(fullText);
-    bubbleText.textContent = '';
-    for (let characterIndex = 0; characterIndex < characters.length; characterIndex += 1) {
-        if (thisAnswer !== answerNumber) {
-            return;
-        }
-        bubbleText.textContent += characters[characterIndex];
-        await wait(/[.,!?…]/.test(characters[characterIndex]) ? 110 : 17);
-    }
-}
-
-async function sayLine({ mood, text, echo }) {
-    answerNumber += 1;
-    const thisAnswer = answerNumber;
-    isAnswering = true;
-    guessSubmit.disabled = true;
-    bubbleEcho.textContent = echo || '';
-    bubbleElement.classList.add('is-typing');
-
-    // The pause is the same whatever the answer is, so it never gives anything away.
-    await wait(randomBetween(650, 1400));
-    if (thisAnswer !== answerNumber) {
-        return;
-    }
-
-    bubbleElement.classList.remove('is-typing');
-    setMood(mood);
-    playMoodEffects(mood);
-    await typeOut(text, thisAnswer);
-
-    if (thisAnswer === answerNumber) {
-        isAnswering = false;
-        guessSubmit.disabled = false;
-    }
-}
-
-function handleGuess(rawGuess) {
-    const guessText = rawGuess.trim().slice(0, 200);
-    lastInteractionAt = Date.now();
-
-    if (guessText) {
-        guessHistory.push({ text: guessText, at: Date.now() });
-        guessHistory = guessHistory.slice(-maximumSavedGuesses);
-        writeStore('guesses', guessHistory);
-        renderGuessCount();
-    }
-
-    const timeLeft = Math.max(0, unlockTime - now());
-    let answer;
     try {
-        answer = guesser.respond(rawGuess, {
-            name: recipientName,
-            guessNumber: Math.max(1, guessHistory.length),
-            previous: guessHistory.slice(0, guessText ? -1 : undefined).map((savedGuess) => savedGuess.text),
-            daysLeft: Math.floor(timeLeft / dayLength),
-            hoursLeft: Math.floor(timeLeft / hourLength)
-        });
-    } catch (guesserError) {
-        answer = null;
+        await playUnwrapping();
+    } finally {
+        await returnToGift();
+        isReplaying = false;
     }
-    if (!answer || !answer.text) {
-        answer = { mood: 'no', text: 'No.' };
-    }
+}
 
-    sayLine({
-        mood: answer.mood,
-        text: answer.text,
-        echo: guessText ? `You: “${guessText}”` : ''
+async function playUnwrapping() {
+    sound.unlock();
+    sound.jingle();
+    await wait(prefersReducedMotion ? 300 : 1500);
+
+    presentElement.classList.add('is-open');
+    restartAnimation(flashElement, 'is-on');
+    sound.boom();
+    confetti.burst({ x: 0.5, y: 0.5, count: 240, colors: christmasColors, spread: 150, power: 22 });
+    await wait(prefersReducedMotion ? 400 : 1700);
+
+    stageElement.hidden = false;
+    void stageElement.offsetWidth;
+    stageElement.classList.add('is-visible');
+
+    await window.Reveal.play({
+        stage: stageElement,
+        recipient: recipientName,
+        confetti,
+        sound,
+        reducedMotion: prefersReducedMotion
     });
 }
 
-guessForm.addEventListener('submit', (submitEvent) => {
-    submitEvent.preventDefault();
-    if (isAnswering) {
-        return;
-    }
-    const rawGuess = guessInput.value;
-    guessInput.value = '';
-    handleGuess(rawGuess);
-});
-
-guessInput.addEventListener('input', () => {
-    lastInteractionAt = Date.now();
-});
-
-function greet() {
-    const guessTotal = guessHistory.length;
-    bubbleText.textContent = guessTotal > 0
-        ? `Back again? That's ${guessTotal} ${guessTotal === 1 ? 'guess' : 'guesses'} so far and I have confirmed nothing. Go on.`
-        : `I'm Jingles. I guard the box. Guess all you want, ${recipientName}, I'm not telling.`;
-    bubbleLive.textContent = bubbleText.textContent;
-    renderGuessCount();
+// Fades the game countdown back in over the cutscene, then clears the cutscene away.
+async function returnToGift() {
+    giftContainer.hidden = false;
+    mountGift();
+    void giftContainer.offsetWidth;
+    giftContainer.classList.add('is-visible');
+    await wait(1300);
+    snow.stop();
+    mysteryElement.hidden = true;
+    presentElement.classList.remove('is-open');
+    stageElement.classList.remove('is-visible');
+    stageElement.hidden = true;
+    stageElement.replaceChildren();
 }
-
-let placeholderIndex = 0;
-setInterval(() => {
-    if (document.activeElement === guessInput || guessInput.value || guesser.placeholders.length === 0) {
-        return;
-    }
-    placeholderIndex = (placeholderIndex + 1) % guesser.placeholders.length;
-    guessInput.placeholder = guesser.placeholders[placeholderIndex];
-}, 4500);
-
-// If she just sits there looking at it, Jingles gets bored and says something.
-setInterval(() => {
-    const isIdle = Date.now() - lastInteractionAt > 50000;
-    const isWaiting = bodyElement.classList.contains('phase-waiting');
-    if (!isIdle || !isWaiting || isAnswering || document.hidden || guesser.taunts.length === 0) {
-        return;
-    }
-    lastInteractionAt = Date.now();
-    sayLine({ mood: 'mock', text: pickRandom(guesser.taunts), echo: '' });
-}, 10000);
 
 /* ---------- start ---------- */
 
-async function start() {
-    if (await isPreviewAllowed()) {
-        applyPreview();
-        document.getElementById('previewBadge').hidden = false;
-    }
-    guessHistory = readStore('guesses', []);
-    shakeCount = readStore('shakes', 0);
-    greet();
-
-    if (unlockTime - now() <= 0) {
-        // The device says time is up. Show nothing until the server agrees.
-        setPhase('loading');
-        await syncClockForCertain();
-    } else {
-        syncClock().then(() => {
-            if (countdownTimer !== null) {
-                updateCountdown();
-            }
-        });
-    }
-    startCountdown();
-}
-
-start();
-
-document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && countdownTimer !== null) {
-        syncClock().then(updateCountdown);
-    }
-});
+mountGift();
+syncClock();

@@ -1,5 +1,5 @@
 /*
- * gift.js: the real gift. A countdown to Warriors at Knicks, shown after the unwrapping.
+ * gift.js: the real gift. A countdown to Warriors at Knicks, and what the page opens on.
  *
  * Classic script, no dependencies. Defines one global:
  *
@@ -27,7 +27,7 @@
 
     const svgNamespace = 'http://www.w3.org/2000/svg';
 
-    // Only loaded after the reveal, so the answers can sit here in plain text.
+    // Used to score the guesses made before Christmas Eve.
     const closeKeywords = [
         'basketball', 'nba', 'warriors', 'warrior', 'golden state', 'dubs', 'curry', 'steph', 'draymond',
         'knicks', 'knick', 'new york', 'ny', 'nyc', 'manhattan', 'big apple', 'madison square garden', 'msg',
@@ -47,7 +47,6 @@
     };
 
     let creditsRequest = null;
-    let preloadedImage = null;
     let mountCount = 0;
     const mountedGifts = new WeakMap();
 
@@ -234,16 +233,6 @@
                 });
         }
         return creditsRequest;
-    }
-
-    // Optional warm-up the host can call during the unwrapping so the first photo is ready.
-    function preload() {
-        return loadCredits().then((slides) => {
-            if (slides.length > 0 && !preloadedImage) {
-                preloadedImage = new Image();
-                preloadedImage.src = slides[0].url;
-            }
-        });
     }
 
     function buildCreditItem(slide) {
@@ -799,5 +788,5 @@
         return giftHandle;
     }
 
-    window.Gift = { mount: mount, preload: preload };
+    window.Gift = { mount: mount };
 })();

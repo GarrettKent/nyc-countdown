@@ -1,7 +1,7 @@
 'use strict';
 
-/* The announcement that plays right after the box opens. This file is only fetched
-   once the countdown is over. When it finishes, main.js swaps in the game countdown. */
+/* The announcement that plays right after the box opens, during "Replay the unwrapping".
+   When it finishes, main.js brings the game countdown back. */
 
 (function () {
     const cityPhoto = 'images/skyline.jpg';
